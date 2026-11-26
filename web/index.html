@@ -195,7 +195,11 @@ function drawChar(a,fx,fy,seated){
   const h=hash(a.id), skin=SKIN[h%SKIN.length], shirt=SHIRT[(h>>3)%SHIRT.length],
         hair=HAIR[(h>>6)%HAIR.length], t=frame>>4;
   const walking = !seated;
-  const bob=((a.status==="working"||walking)&&(t%2))?1:0;
+  // Any busy agent breathes; only idle/done sit perfectly still. Previously only
+  // status==="working" bobbed, so a pane full of "terminal"/"typing" agents held
+  // one identical frame and read as frozen.
+  const still = (a.status==="idle"||a.status==="done"||a.status==="gone");
+  const bob=(!still&&(t%2))?1:0;
   const x=fx, y=fy+bob;
   if(a.status==="gone")ctx.globalAlpha=0.35;
   // hair — style varies per agent
@@ -232,6 +236,8 @@ function drawBubble(a,x,y){
     px(x+4,by+3,1,1,"#c9302f");
   }else if(a.status==="working"&&a.tool){
     px(x+3,y-4,3,3,"#e8c170"); px(x+4,y-3,1,1,"#1a1423");
+  }else if(a.tool){                                 // any running tool gets a marker
+    px(x+3,y-4,3,3,(t%2)?"#cfc4e8":"#8f86a8"); px(x+4,y-3,1,1,"#1a1423");
   }else if(a.status==="thinking"){
     for(let i=0;i<3;i++)px(x+2+i*2,y-3,1,1,i<=(t%4)?"#cfc4e8":"#4a4060");
   }else if(a.status==="done"){
@@ -417,7 +423,12 @@ function requestFullWin() {
   }
 }
 function render(){
-  frame++;
+  // Time-derived tick (60/s nominal), not a per-frame counter. Every animation
+  // here is phased off `frame` (frame>>3, frame>>4, frame%…), so on a TV pane
+  // painting at ~7fps a counter advanced once per frame — the bob and typing
+  // hands stepped once every couple of seconds and the scene read as frozen
+  // although it was repainting. Wall-clock keeps the cadence device-independent.
+  frame = (performance.now() / 16.667) | 0;
   // Adaptive frame budget: the rate follows the PAINT COST, not the device.
   // A cheap frame (desktop, small window) runs at the browser's full rate; an
   // expensive one (TV / 4K panel, ~53% of a core at 60fps) drops to 12fps,
