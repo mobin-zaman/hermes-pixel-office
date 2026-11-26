@@ -314,11 +314,19 @@ function label(a,x,y){
 // ── seats + walking ─────────────────────────────────────────────────────
 // chars: id → {x,y, seat:{x,y}, phase:"in"|"seated"|"out", lastStatus}
 const chars = new Map();
-const WALK = 0.55;                                  // grid cells per frame
+// Grid cells per SECOND, not per frame. At the 1-2fps this page actually gets on
+// a TV pane a per-frame step of 0.55 crawled a 12-cell walk over ~30 s, so every
+// agent sat permanently mid-walk and the office read as stuck.
+const WALK_RATE = 33;                              // ≈0.55 cells at 60fps
+let lastStepT = 0;
 function seatPos(i,perRow){
   return {x:10+(i%perRow)*34, y:14+Math.floor(i/perRow)*32};
 }
 function stepChars(perRow){
+  const now = performance.now();
+  const dt = lastStepT ? Math.min(0.25, (now - lastStepT) / 1000) : 1/60;
+  lastStepT = now;
+  const WALK = Math.max(WALK_RATE * dt, 0.25);     // never below a visible step
   const seen=new Set();
   agents.forEach((a,i)=>{
     seen.add(a.id);
