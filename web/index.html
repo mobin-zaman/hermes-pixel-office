@@ -7,7 +7,7 @@
 <link rel="manifest" href="/manifest.json">
 <meta name="theme-color" content="#1a1423">
 <link rel="icon" href="/icon-512.png">
-<script>
+<script type="text/javascript">
 if ('serviceWorker' in navigator) {
   addEventListener('load', () => navigator.serviceWorker.register('/sw.js').catch(() => {}));
 }
@@ -179,6 +179,29 @@ function drawDesk(x,y){
 }
 // monitor screen color reflects activity
 function deskScreen(x,y,a){
+  if(a&&a.kind==="cli"){
+    // A CLI's monitor is tinted with its own colour at low alpha, plus a
+    // small bright mark so the desk identifies the tool from across the room.
+    const c=CLI_COL[a.tool_of]||"#8f86a8";
+    ctx.globalAlpha=0.4;
+    px(x+11,y+5,4,3,c);
+    ctx.globalAlpha=1;
+    if(a.tool_of==="codex"){
+      const s=(frame>>3)%3;
+      px(x+11+s,y+6,2,1,c);
+    }else if(a.tool_of==="claude"){
+      px(x+12,y+5,1,2,c);
+    }else if(a.tool_of==="agy"){
+      px(x+12,y+5,1,1,c); px(x+11,y+7,1,1,c);
+    }else if(a.tool_of==="kilo"){
+      px(x+12,y+5,1,1,c); px(x+11,y+6,1,1,c);
+    }else if(a.tool_of==="freebuff"){
+      px(x+11,y+5,2,1,c);
+    }else{
+      px(x+12,y+6,2,1,c);
+    }
+    return;
+  }
   const t=frame>>3;
   let col="#0f2c1e";
   if(a){
@@ -205,15 +228,9 @@ function drawCli(a,fx,fy,seated){
   const x=fx, y=fy+bob;
   const dark="#2a2438", metal="#5a5a6a", glow="#e8e0c8";
   if(a.status==="gone")ctx.globalAlpha=0.35;
-  // headgear sits behind the head
-  if(tool==="claude"){
-    px(x+4,y-3,1,3,metal);
-    px(x+4,y-4,1,1,((frame>>3)%2)?"#ffe0a0":col);   // blinking antenna tip
-  }else if(tool==="kilo"){
-    px(x+4,y-3,1,1,col); px(x+3,y-2,3,1,col); px(x+2,y-1,5,1,col); // hat
-  }else if(tool==="agy"){
-    px(x+4,y-1,1,1,metal);
-  }
+  // 2x2 head status: green while working (blinking), dark grey when idle.
+  const statusLit=a.status==="working"?((frame>>2)%2):a.status==="idle"?0:1;
+  const statusCol=statusLit?"#5fce7a":"#3a3a48";
   // legs — same walk maths as drawChar
   if(walking){
     if(t%2){px(x+2,y+10,1,3,dark);px(x+5,y+11,1,2,dark)}
@@ -221,36 +238,107 @@ function drawCli(a,fx,fy,seated){
   }else{
     px(x+2,y+10,1,3,dark); px(x+5,y+10,1,3,dark);
   }
-  // torso (freebuff is wider)
-  if(tool==="freebuff")px(x+0,y+5,8,5,col);
-  else px(x+1,y+5,6,5,col);
-  px(x+1,y+9,6,1,dark);
-  px(x+0,y+6,1,3,col); px(x+7,y+6,1,3,col);        // arms
-  // head: flat/boxy, never hair
-  if(tool==="agy"){
-    px(x+4,y+0,1,1,col); px(x+3,y+1,3,1,col);
-    px(x+2,y+2,4,1,col); px(x+2,y+3,4,1,col);
-    px(x+3,y+2,1,1,"#111"); px(x+5,y+2,1,1,"#111");
-  }else{
-    px(x+2,y+1,4,3,metal);
-    px(x+2,y+1,4,1,col);                           // coloured crown
-    px(x+3,y+2,1,1,"#111"); px(x+5,y+2,1,1,"#111");
-  }
-  // one silhouette cue per tool
-  if(tool==="copilot"){
-    px(x+2,y+2,4,1,"#bfe0ff");                     // wide visor bar
-  }else if(tool==="codex"){
-    px(x+2,y+6,1,1,dark); px(x+3,y+7,1,1,dark); px(x+2,y+8,1,1,dark);
-    px(x+5,y+8,2,1,dark);                          // >_ chest glyph
+  // Each tool gets its own body mass + a >=4-row head silhouette. Every head
+  // sits on a 2-wide metal collar and meets the shoulders directly (no dark
+  // 1-cell neck); every head also carries a 2x2 status block.
+  if(tool==="codex"){
+    // 6-wide body, solid 2-row chest panel, 6x5 monitor-head.
+    px(x+1,y+5,6,5,col); px(x+1,y+9,6,1,dark);
+    px(x+0,y+6,1,3,col); px(x+7,y+6,1,3,col);
+    px(x+1,y+6,6,3,dark);
+    px(x+1,y+6,4,2,glow); px(x+3,y+7,2,1,dark);   // solid >_ panel + notch
+    px(x+1,y+0,6,5,metal); px(x+1,y+0,6,1,col);
+    const scan=(frame>>3)%6;
+    px(x+1+scan,y+3,2,1,glow);
+    px(x+5,y+1,2,2,statusCol);
+    px(x+3,y+4,2,1,metal);                        // 2-wide collar
+  }else if(tool==="copilot"){
+    // 6-wide shoulders + narrow 4-wide waist, visor-head with wing ears.
+    px(x+1,y+5,6,2,col); px(x+2,y+7,4,3,col); px(x+2,y+9,4,1,dark);
+    px(x+0,y+6,1,3,col); px(x+7,y+6,1,3,col);
+    px(x+2,y+6,4,2,dark); px(x+3,y+7,2,1,glow);
+    px(x+1,y+1,6,4,metal);
+    px(x+2,y+2,5,1,"#bfe0ff");                    // 3 pale cells + 2 notches
+    px(x+3,y+2,1,1,"#2a2438"); px(x+5,y+2,1,1,"#2a2438");
+    px(x+0,y+1,1,2,col); px(x+7,y+1,1,2,col);     // 1x2 wing ears
+    px(x+1,y+3,2,2,statusCol);
+    px(x+3,y+4,2,1,metal);                        // 2-wide collar
+  }else if(tool==="claude"){
+    // 5-wide tapered body, tall 4x6 head, asterisk antenna.
+    px(x+1,y+6,5,2,col); px(x+2,y+8,3,2,col); px(x+2,y+9,3,1,dark);
+    px(x+0,y+7,1,2,col); px(x+6,y+7,1,2,col);
+    px(x+2,y+7,3,2,dark); px(x+3,y+7,2,1,glow);
+    px(x+3,y+0,2,1,metal);                        // inset top
+    px(x+2,y+1,4,3,metal);                        // tall middle
+    px(x+2,y+5,4,1,metal);                        // widened bottom row
+    px(x+2,y+2,1,1,"#111"); px(x+5,y+2,1,1,"#111");
+    px(x+3,y+1,2,1,col);
+    px(x+3,y+3,2,2,statusCol);
+    // plus/cross antenna: 3-cell stem, blinking tip at y-2.
+    const tipLit=a.status==="working"?((frame>>3)%2):a.status==="idle"?0:1;
+    px(x+3,y-1,3,1,metal); px(x+4,y+0,1,1,metal);
+    px(x+4,y-2,1,1,tipLit?"#ffe0a0":"#3a2a20");
+    px(x+3,y+5,2,1,metal);                        // 2-wide collar
   }else if(tool==="opencode"){
-    px(x+1,y+0,1,1,glow); px(x+6,y+0,1,1,glow);
-    px(x+1,y+4,1,1,glow); px(x+6,y+4,1,1,glow);    // corner brackets
+    // 7-wide squat body, 8x3 wide slab head, one 3x1 eye bar.
+    px(x+0,y+6,7,4,col); px(x+0,y+9,7,1,dark);
+    px(x-1,y+7,1,2,col); px(x+7,y+7,1,2,col);
+    px(x+1,y+7,5,2,dark); px(x+3,y+8,2,1,glow);
+    px(x+0,y+3,8,3,metal); px(x+0,y+3,8,1,col);
+    px(x+2,y+4,3,1,"#111");                       // single wide eye bar
+    px(x+6,y+4,2,2,statusCol);
+    px(x+3,y+5,2,1,metal);                        // 2-wide collar
+  }else if(tool==="agy"){
+    // 6-wide body, 5-row triangular gem head, purple glow band, NO eyes.
+    px(x+1,y+5,6,5,col); px(x+1,y+9,6,1,dark);
+    px(x+0,y+6,1,3,col); px(x+7,y+6,1,3,col);
+    px(x+2,y+6,4,2,dark); px(x+3,y+7,2,1,glow);
+    px(x+3,y-2,1,1,col);                          // apex
+    px(x+2,y-1,3,1,col);
+    px(x+1,y+0,5,1,metal);
+    px(x+1,y+1,5,1,metal);
+    px(x+1,y+2,5,1,"#c9a0ff");                    // glow band at base
+    px(x+1,y+3,5,1,metal);
+    px(x+1,y+4,5,1,metal);
+    px(x+1,y+3,2,2,statusCol);
+    px(x+3,y+4,2,1,metal);                        // 2-wide collar
+  }else if(tool==="kilo"){
+    // 6-wide short body, 4x4 head under a 7-wide cone hat.
+    px(x+1,y+7,6,3,col); px(x+1,y+9,6,1,dark);
+    px(x+0,y+7,1,3,col); px(x+7,y+7,1,3,col);
+    px(x+2,y+7,4,2,dark); px(x+3,y+8,2,1,glow);
+    px(x+2,y+3,4,4,metal); px(x+2,y+3,4,1,col);
+    px(x+2,y+4,1,1,"#111"); px(x+5,y+4,1,1,"#111");
+    px(x+3,y+3,2,2,statusCol);
+    px(x+3,y-2,1,1,col);                          // 2-cell-tall cone apex
+    px(x+3,y-1,1,1,col);
+    px(x+2,y+0,3,1,col);
+    px(x+1,y+1,5,1,col);
+    px(x+0,y+2,7,1,col);                          // 7-wide brim
+    px(x+3,y+6,2,1,metal);                        // 2-wide collar
   }else if(tool==="freebuff"){
-    px(x+2,y+1,4,1,"#ffd27f");                     // headband stripe
+    // 8-wide bulky 2-row shoulders, small 4x4 head sunk between them.
+    px(x-1,y+4,10,2,col); px(x-1,y+4,10,1,metal);
+    px(x+0,y+6,8,4,col); px(x+0,y+9,8,1,dark);
+    px(x-1,y+6,1,3,col); px(x+8,y+6,1,3,col);
+    px(x+2,y+6,4,2,dark); px(x+3,y+7,2,1,glow);
+    px(x+2,y+0,4,4,metal);
+    px(x+2,y+2,4,1,"#ffd27f");                    // bright headband stripe
+    px(x+2,y+1,1,1,"#111"); px(x+5,y+1,1,1,"#111");
+    px(x+3,y+0,2,2,statusCol);
+    px(x+3,y+3,2,1,metal);                        // 2-wide collar
+  }else{
+    // fallback: square 6x5 head with two eyes + a visible 2-cell antenna.
+    px(x+1,y+5,6,5,col); px(x+1,y+9,6,1,dark);
+    px(x+0,y+6,1,3,col); px(x+7,y+6,1,3,col);
+    px(x+2,y+6,4,2,dark); px(x+3,y+7,2,1,glow);
+    px(x+1,y+0,6,5,metal); px(x+1,y+0,6,1,col);
+    px(x+2,y+2,1,1,"#111"); px(x+5,y+2,1,1,"#111");
+    px(x+4,y-2,1,2,metal);                        // 2-cell antenna
+    px(x+5,y+0,2,2,statusCol);
+    px(x+3,y+4,2,1,metal);                        // 2-wide collar
   }
-  if(a.status==="working"){                        // far-visible activity LED
-    px(x+6,y+0,1,1,((frame>>2)%2)?"#5fce7a":"#1e3c28");
-  }
+  if(seated)px(x+7,y+8,1,1,col);                  // single hand pixel on desk
   ctx.globalAlpha=1;
 }
 function drawChar(a,fx,fy,seated){
@@ -346,7 +434,10 @@ function label(a,x,y){
   }
   const displayName = plat ? "[" + plat + "] " + name : name;
   wrap(displayName, 17, 2).forEach((ln, idx) => {
-    ctx.fillText(ln.slice(0,17),(x+8)*S,(y+18.5+idx*3)*S);
+    // CLI tool token gets a shape marker on line 1 (survives colourblind
+    // viewing) without changing the 2-line block height.
+    const marked=(isCli&&idx===0?"▣":"")+ln;
+    ctx.fillText(marked.slice(0,17),(x+8)*S,(y+18.5+idx*3)*S);
   });
   // ponytail: title can take 2 lines; row pitch is 32 cells and the desk+
   // sprites occupy y..y+18, so 2 label lines end at y+21.5 — clear of the
