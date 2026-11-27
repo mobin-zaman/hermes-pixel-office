@@ -39,6 +39,7 @@ import ipaddress
 import json
 import logging
 import os
+import re
 import socket
 import sqlite3
 import threading
@@ -70,6 +71,16 @@ _port: int = DEFAULT_PORT
 # attribute them to the most recent session that fired a tool in this
 # process — approvals always happen inside a tool dispatch.
 _last_session_id: str = ""
+
+# External coding-agent CLIs rendered as office characters. The scanner is
+# cached because /state polls at ~1.5 s and walking all of /proc is wasted work
+# at that rate. _cli_prev is pid -> (ticks, monotonic) for CPU deltas;
+# _cli_work is pid -> monotonic of the last time it looked busy (5 s grace so
+# the working/idle badge never flickers between polls).
+_cli_prev: Dict[int, tuple] = {}
+_cli_work: Dict[int, float] = {}
+_cli_cache: tuple = (0.0, [])
+_cli_lock = threading.Lock()
 
 
 # ---------------------------------------------------------------------------
@@ -376,6 +387,204 @@ def _live_for(sid: str) -> Dict[str, Any]:
     return out
 
 
+# Tool table for external coding-agent CLIs. Matching is on argv[0]'s basename
+# (or argv[1] for node/bun wrappers) — never a bare substring of the whole
+# argv, which is what made the VS Code copilot extension look like an agent.
+_CLI_BLACKLIST = {
+    "grep", "rg", "vim", "nvim", "cat", "less", "more", "tail", "head", "git",
+    "ssh", "bash", "sh", "zsh", "tmux", "python", "python3", "docker", "node",
+    "bun",
+}
+_CLI_EXCLUDE = ("copilot-sdk", "copilot-runtime", "prebuilds/", "/extensions/",
+                "code-server")
+_OPENCODE_RE = re.compile(r"^\.?opencode(\.exe)?$")
+
+
+def _cli_tool(argv: List[str]) -> str:
+    """Return the tool name for an argv, or '' if it is not a known CLI."""
+    if not argv:
+        return ""
+    b0 = os.path.basename(argv[0])
+    b1 = argv[1] if len(argv) > 1 else ""
+    if b0 in _CLI_BLACKLIST and b0 not in ("node", "bun"):
+        return ""
+    if b0 == "freebuff":
+        return "freebuff"
+    if b0 == "agy":
+        return "agy"
+    if _OPENCODE_RE.match(b0):
+        return "opencode"
+    if b0 in ("kilo", "kilocode"):
+        return "kilo"
+    if b0 == "codex":
+        return "codex"
+    if b0 in ("node", "bun"):
+        if b1.endswith("/codex") or b1.endswith("/codex.js"):
+            return "codex"
+    if b0 == "copilot":
+        return "copilot"
+    if b0 == "gh" and len(argv) >= 3 and argv[1] == "copilot":
+        return "copilot"
+    if b0 == "node" and "@github/copilot/" in b1:
+        return "copilot"
+    if b0 == "claude":
+        return "claude"
+    if b0 == "node" and (
+        b1.endswith("/claude") or "@anthropic-ai/claude-code/" in b1
+    ):
+        return "claude"
+    return ""
+
+
+def _proc_stat(pid: int) -> Dict[str, Any]:
+    """Parse the fields we need from /proc/<pid>/stat (tail after last ')')."""
+    with open(f"/proc/{pid}/stat", "rb") as fh:
+        raw = fh.read().decode("utf-8", "replace")
+    tail = raw[raw.rfind(")") + 2:].split()
+    return {
+        "state": tail[0],
+        "ppid": int(tail[1]),
+        "ticks": int(tail[11]) + int(tail[12]),
+        "starttime": int(tail[19]),
+    }
+
+
+def _dur_str(secs: float) -> str:
+    secs = int(max(0, secs))
+    d, secs = divmod(secs, 86400)
+    h, secs = divmod(secs, 3600)
+    m, s = divmod(secs, 60)
+    if d:
+        return f"{d}d{h}h"
+    if h:
+        return f"{h}h{m}m"
+    if m:
+        return f"{m}m{s}s"
+    return f"{s}s"
+
+
+def _scan_cli_agents(now: float) -> List[Dict[str, Any]]:
+    """Scan /proc for external coding-agent CLIs, cached for 1 s.
+
+    Never raises: /state must keep serving even if /proc is unreadable mid-scan.
+    """
+    global _cli_cache
+    try:
+        with _cli_lock:
+            ts, cached = _cli_cache
+            if now - ts < 1.0:
+                return cached
+            mono = time.monotonic()
+            try:
+                with open("/proc/uptime", "r", encoding="utf-8") as fh:
+                    uptime = float(fh.read().split()[0])
+            except (OSError, ValueError):
+                uptime = 0.0
+            clk = os.sysconf("SC_CLK_TCK")
+            me = os.getpid()
+            pids = set()
+            # Pass 1: cmdline only (cheap). Collect candidate pids per tool.
+            matched: Dict[int, str] = {}
+            for name in os.listdir("/proc"):
+                if not name.isdigit():
+                    continue
+                pid = int(name)
+                pids.add(pid)
+                if pid == me:
+                    continue
+                try:
+                    with open(f"/proc/{pid}/cmdline", "rb") as fh:
+                        raw = fh.read()
+                    argv = [p.decode("utf-8", "replace") for p in raw.split(b"\0")]
+                    if argv and argv[-1] == "":
+                        argv.pop()
+                    if not argv:
+                        continue
+                    if any("--type=" in a or "crashpad" in a for a in argv):
+                        continue
+                    # The extension/helper exclusion is a check on the
+                    # EXECUTABLE path (argv[0], or argv[1] for a node wrapper),
+                    # never on the user's arguments — `codex -C /srv/extensions/api`
+                    # is a real agent working in a directory that happens to be
+                    # named like one.
+                    if any(x in a for a in argv[:2] for x in _CLI_EXCLUDE):
+                        continue
+                    tool = _cli_tool(argv)
+                    if tool:
+                        matched[pid] = tool
+                except (OSError, ValueError):
+                    continue
+            # Pass 2: stat (ppid/ticks/starttime) + cwd for matches only.
+            candidates: List[Dict[str, Any]] = []
+            for pid, tool in matched.items():
+                try:
+                    st = _proc_stat(pid)
+                    if st["ppid"] in matched and matched[st["ppid"]] == tool:
+                        continue  # wrapper + runtime = one character
+                    cwd = os.readlink(f"/proc/{pid}/cwd")
+                except (OSError, ValueError, IndexError):
+                    continue
+                age = max(0.0, uptime - st["starttime"] / clk)
+                prev = _cli_prev.get(pid)
+                if prev is not None and mono > prev[1]:
+                    cpu = (st["ticks"] - prev[0]) / clk / (mono - prev[1]) * 100
+                else:
+                    cpu = 0.0
+                _cli_prev[pid] = (st["ticks"], mono)
+                busy = cpu >= 2 or st["state"] == "R"
+                if busy:
+                    _cli_work[pid] = mono
+                elif mono - _cli_work.get(pid, -1e9) <= 5:
+                    busy = True
+                status = "working" if busy else "idle"
+                start_wall = now - age
+                candidates.append({
+                    "id": f"cli:{tool}:{pid}:{st['starttime']}",
+                    "label": _short(
+                        f"{tool} · {os.path.basename(cwd) or cwd}", 26),
+                    "kind": "cli",
+                    "tool_of": tool,
+                    "status": status,
+                    "tool": "",
+                    "activity": tool,
+                    "detail": f"{cwd} (pid {pid}, up {_dur_str(age)})",
+                    "platform": "",
+                    "model": "",
+                    "topic": "",
+                    "live": {
+                        "think": "", "say": "", "steps": [], "last_ts": 0.0,
+                        "result": "", "think_ts": 0.0, "result_tool": "",
+                        "result_ts": 0.0,
+                    },
+                    "last_tool": {"tool": "", "detail": "", "ts": 0.0},
+                    "first_seen": start_wall,
+                    "updated_at": now,
+                    "_age": age,
+                    "_cwd": cwd,
+                })
+            # Prune state for pids that vanished.
+            for pid in list(_cli_prev):
+                if pid not in pids:
+                    _cli_prev.pop(pid, None)
+                    _cli_work.pop(pid, None)
+            # One repo = one character: keep the longest-running pid.
+            best: Dict[tuple, Dict[str, Any]] = {}
+            for a in candidates:
+                key = (a["tool_of"], a["_cwd"])
+                cur = best.get(key)
+                if cur is None or a["_age"] > cur["_age"]:
+                    best[key] = a
+            out = []
+            for a in best.values():
+                a.pop("_age", None)
+                a.pop("_cwd", None)
+                out.append(a)
+            _cli_cache = (now, out)
+            return out
+    except Exception:
+        return []
+
+
 def build_state() -> Dict[str, Any]:
     """Fold the event log into {agents: [...], recent: [...]} for the frontend."""
     agents: Dict[str, Dict[str, Any]] = {}
@@ -527,7 +736,10 @@ def build_state() -> Dict[str, Any]:
         a["live"] = _live_for(a["id"])
         visible.append(a)
 
-    visible.sort(key=lambda a: (a["kind"] != "main", a.get("first_seen", 0)))
+    visible.extend(_scan_cli_agents(now))
+    visible.sort(key=lambda a: (a["kind"] == "cli",
+                                a["kind"] != "main",
+                                a.get("first_seen", 0)))
     # Newest-first, capped; trim previews late so the tick doesn't carry
     # bytes from a brief live preview that was later truncated.
     if recent:
