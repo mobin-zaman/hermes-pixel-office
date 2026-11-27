@@ -502,7 +502,12 @@ def _scan_cli_agents(now: float) -> List[Dict[str, Any]]:
                         continue
                     if any("--type=" in a or "crashpad" in a for a in argv):
                         continue
-                    if any(x in a for a in argv for x in _CLI_EXCLUDE):
+                    # The extension/helper exclusion is a check on the
+                    # EXECUTABLE path (argv[0], or argv[1] for a node wrapper),
+                    # never on the user's arguments — `codex -C /srv/extensions/api`
+                    # is a real agent working in a directory that happens to be
+                    # named like one.
+                    if any(x in a for a in argv[:2] for x in _CLI_EXCLUDE):
                         continue
                     tool = _cli_tool(argv)
                     if tool:

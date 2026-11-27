@@ -56,6 +56,18 @@ leak = [a for a in cli if "copilot-runtime" in str(a.get("detail", ""))
         or "copilot-sdk" in str(a.get("detail", ""))]
 check("VS Code copilot extension excluded", not leak, str(leak[:1]))
 
+# 3b. exclusion is on the executable path only (argv[:2]), so a real CLI
+#     working inside a directory named "extensions" is NOT dropped.
+def _excluded(argv):
+    return any(x in a for a in argv[:2] for x in m._CLI_EXCLUDE)
+
+
+check("real codex in an 'extensions' dir survives", not _excluded(
+    ["/home/hermes/.local/bin/codex", "-C", "/srv/extensions/api"]))
+check("VS Code copilot runtime is excluded", _excluded(
+    ["/home/hermes/.local/lib/code-server/lib/vscode/node_modules/"
+     "@github/copilot-sdk-linux-x64/prebuilds/linux-x64/copilot-runtime"]))
+
 # 4. no duplicate (tool, cwd)
 keys = [(a["tool_of"], a.get("detail", "").split(" (pid")[0]) for a in cli]
 check("no duplicate tool+cwd characters", len(keys) == len(set(keys)))
