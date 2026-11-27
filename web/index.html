@@ -191,7 +191,70 @@ function deskScreen(x,y,a){
 }
 
 // ── characters ──────────────────────────────────────────────────────────
+// External coding-agent CLIs are drawn as ROBOTS: flat/boxy heads, no hair,
+// antennae or visor — deliberately impossible to confuse with a human Hermes
+// agent. One silhouette cue per tool + a body colour.
+const CLI_COL={claude:"#d87f4f",copilot:"#7fa8d8",codex:"#5fce7a",
+  opencode:"#b0b0c0",kilo:"#c9a227",agy:"#9b6fd8",freebuff:"#d84f6f"};
+function drawCli(a,fx,fy,seated){
+  const tool=a.tool_of||"", col=CLI_COL[tool]||"#8f86a8";
+  const t=frame>>4;
+  const walking=!seated;
+  const still=(a.status==="idle"||a.status==="done"||a.status==="gone");
+  const bob=(!still&&(t%2))?1:0;
+  const x=fx, y=fy+bob;
+  const dark="#2a2438", metal="#5a5a6a", glow="#e8e0c8";
+  if(a.status==="gone")ctx.globalAlpha=0.35;
+  // headgear sits behind the head
+  if(tool==="claude"){
+    px(x+4,y-3,1,3,metal);
+    px(x+4,y-4,1,1,((frame>>3)%2)?"#ffe0a0":col);   // blinking antenna tip
+  }else if(tool==="kilo"){
+    px(x+4,y-3,1,1,col); px(x+3,y-2,3,1,col); px(x+2,y-1,5,1,col); // hat
+  }else if(tool==="agy"){
+    px(x+4,y-1,1,1,metal);
+  }
+  // legs — same walk maths as drawChar
+  if(walking){
+    if(t%2){px(x+2,y+10,1,3,dark);px(x+5,y+11,1,2,dark)}
+    else{px(x+2,y+11,1,2,dark);px(x+5,y+10,1,3,dark)}
+  }else{
+    px(x+2,y+10,1,3,dark); px(x+5,y+10,1,3,dark);
+  }
+  // torso (freebuff is wider)
+  if(tool==="freebuff")px(x+0,y+5,8,5,col);
+  else px(x+1,y+5,6,5,col);
+  px(x+1,y+9,6,1,dark);
+  px(x+0,y+6,1,3,col); px(x+7,y+6,1,3,col);        // arms
+  // head: flat/boxy, never hair
+  if(tool==="agy"){
+    px(x+4,y+0,1,1,col); px(x+3,y+1,3,1,col);
+    px(x+2,y+2,4,1,col); px(x+2,y+3,4,1,col);
+    px(x+3,y+2,1,1,"#111"); px(x+5,y+2,1,1,"#111");
+  }else{
+    px(x+2,y+1,4,3,metal);
+    px(x+2,y+1,4,1,col);                           // coloured crown
+    px(x+3,y+2,1,1,"#111"); px(x+5,y+2,1,1,"#111");
+  }
+  // one silhouette cue per tool
+  if(tool==="copilot"){
+    px(x+2,y+2,4,1,"#bfe0ff");                     // wide visor bar
+  }else if(tool==="codex"){
+    px(x+2,y+6,1,1,dark); px(x+3,y+7,1,1,dark); px(x+2,y+8,1,1,dark);
+    px(x+5,y+8,2,1,dark);                          // >_ chest glyph
+  }else if(tool==="opencode"){
+    px(x+1,y+0,1,1,glow); px(x+6,y+0,1,1,glow);
+    px(x+1,y+4,1,1,glow); px(x+6,y+4,1,1,glow);    // corner brackets
+  }else if(tool==="freebuff"){
+    px(x+2,y+1,4,1,"#ffd27f");                     // headband stripe
+  }
+  if(a.status==="working"){                        // far-visible activity LED
+    px(x+6,y+0,1,1,((frame>>2)%2)?"#5fce7a":"#1e3c28");
+  }
+  ctx.globalAlpha=1;
+}
 function drawChar(a,fx,fy,seated){
+  if(a.kind==="cli"){drawCli(a,fx,fy,seated);return;}
   const h=hash(a.id), skin=SKIN[h%SKIN.length], shirt=SHIRT[(h>>3)%SHIRT.length],
         hair=HAIR[(h>>6)%HAIR.length], t=frame>>4;
   const walking = !seated;
@@ -269,8 +332,10 @@ function wrap(s, maxLen, maxLines) {
 }
 
 function label(a,x,y){
+  const isCli=a.kind==="cli";
   ctx.font="10px ui-monospace,monospace";ctx.textAlign="center";
-  ctx.fillStyle=a.kind==="subagent"?"#e8c170":"#cfc4e8";
+  ctx.fillStyle=isCli?(CLI_COL[a.tool_of]||"#8f86a8")
+    :(a.kind==="subagent"?"#e8c170":"#cfc4e8");
   const plat={"telegram":"tg","desktop":"dsk","cli":"cli","server":"srv","subagent":"sub"}[a.platform]||"";
   let name = a.label || "";
   // Label is now the session title, so it can be much longer than the old
@@ -287,12 +352,15 @@ function label(a,x,y){
   // sprites occupy y..y+18, so 2 label lines end at y+21.5 — clear of the
   // next row. When the title wraps, status shifts down to stay under it.
   const nameLines = wrap(displayName, 17, 2).length;
-  const st=a.status==="waiting"?"needs input!"
+  const st=isCli?a.status
+        :a.status==="waiting"?"needs input!"
         :a.tool?(a.tool.length>14?a.tool.slice(0,14):a.tool):a.activity?a.activity:a.status;
   ctx.fillStyle={working:"#5fce7a",thinking:"#c9a227",idle:"#948aa8",
                  waiting:"#d84f6f",done:"#5fce7a",gone:"#555"}[a.status]||"#948aa8";
   const stY = y+21.5+(nameLines>1?3:0);
   ctx.fillText(st.slice(0,16),(x+8)*S,stY*S);
+  // CLI placards are label + status only — never grow past the 2-line pitch.
+  if(isCli)return;
   // model line (blue) sits above the topic/detail lines; when present the
   // topic is capped to one line so the block stays inside the row pitch.
   const hasModel=!!a.model;
@@ -605,11 +673,14 @@ function card(a){
     `<li><span class="ty" style="color:${TYPCOL[s.t]||"#888"}">${pEsc(s.t)}</span> `+
     `${pEsc(flat((s.n?s.n+" · ":"")+(s.p||"")).slice(0,170))}</li>`).join("");
   const think=flat(L.think), say=flat(L.say);
+  const meta=a.kind==="cli"
+    ?["cli · "+(a.tool_of||""),ago(L.last_ts||a.updated_at)]
+    :[a.platform||(a.kind==="subagent"?"subagent":""),
+      a.model,ago(L.last_ts||a.updated_at)];
   return `<div class="card" data-agent="${pEsc(a.id||"")}">
     <div class="h"><span class="dot" style="background:${STCOL[st]||"#948aa8"}"></span>
       <b>${pEsc(a.label||a.id)}</b><span class="chip">${pEsc(st)}</span></div>
-    <div class="m">${pEsc([a.platform||(a.kind==="subagent"?"subagent":""),
-      a.model,ago(L.last_ts||a.updated_at)].filter(Boolean).join(" · "))}</div>
+    <div class="m">${pEsc(meta.filter(Boolean).join(" · "))}</div>
     <div class="now"><span class="lb">now</span>${pEsc(head(now,320))}</div>
     ${lastCall?`<div class="last"><span class="lb">last call</span>${pEsc(lastCall)}</div>`:""}
     ${think?`<div class="think"><span class="lb">thinking</span>${pEsc(tail(think,460))}`+
