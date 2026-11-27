@@ -51,6 +51,14 @@ shapes_ok = all(
 check("every cli agent has cli: id + tool_of + normal fields", shapes_ok,
       f"{len(cli)} found")
 
+# 2b. every cli agent carries the model + richer-state fields (may be "" / idle)
+check("every cli agent has model + state_detail + idle_s",
+      all("model" in a and "state_detail" in a and "idle_s" in a for a in cli),
+      str([(a.get("tool_of"), a.get("model")) for a in cli]))
+check("no opaque freebuff token in any model",
+      not any(str(a.get("model", "")).startswith("fbm1") or "base3-free-catalog" in str(a.get("model", ""))
+              for a in cli))
+
 # 3. no VS Code copilot extension leak
 leak = [a for a in cli if "copilot-runtime" in str(a.get("detail", ""))
         or "copilot-sdk" in str(a.get("detail", ""))]

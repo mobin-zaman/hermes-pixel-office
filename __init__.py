@@ -35,6 +35,7 @@ Nothing here touches the conversation, the prompt cache, or tool results.
 
 from __future__ import annotations
 
+import glob
 import ipaddress
 import json
 import logging
@@ -81,6 +82,10 @@ _cli_prev: Dict[int, tuple] = {}
 _cli_work: Dict[int, float] = {}
 _cli_cache: tuple = (0.0, [])
 _cli_lock = threading.Lock()
+# (tool, cwd) -> (ts, model, blocked) for the on-disk model readers below.
+# 30 s TTL: /state polls every 1.5 s and one of these stores is a 190 MB sqlite.
+_cli_model_cache: Dict[tuple, tuple] = {}
+_CLI_MODEL_TTL = 30.0
 
 
 # ---------------------------------------------------------------------------
@@ -436,6 +441,207 @@ def _cli_tool(argv: List[str]) -> str:
     return ""
 
 
+def _sample_text(path: str, head: int = 131072, tail: int = 262144) -> str:
+    """Head + tail of a (possibly large) text file, so a model id near the
+    top and the newest lines at the bottom are both visible without reading
+    a multi-MB transcript whole."""
+    try:
+        size = os.path.getsize(path)
+        with open(path, "rb") as fh:
+            if size <= head + tail:
+                raw = fh.read()
+            else:
+                first = fh.read(head)
+                fh.seek(size - tail)
+                raw = first + b"\n" + fh.read()
+        return raw.decode("utf-8", "replace")
+    except Exception:
+        return ""
+
+
+def _cli_model_info(tool: str, cwd: str) -> tuple:
+    """Best-effort (model, blocked) for a CLI's own on-disk store.
+
+    Never raises. Cached per (tool, cwd) for 30 s because these are disk reads
+    (opencode.db is ~190 MB). ``blocked`` is True when the store reports quota
+    exhaustion (agy RESOURCE_EXHAUSTED).
+    """
+    key = (tool, cwd)
+    now = time.time()
+    hit = _cli_model_cache.get(key)
+    if hit and now - hit[0] < _CLI_MODEL_TTL:
+        return hit[1], hit[2]
+    model = ""
+    blocked = False
+    try:
+        if tool == "codex":
+            cfg = Path.home() / ".codex" / "config.toml"
+            if cfg.exists():
+                m = re.search(
+                    r'(?m)^model\s*=\s*"([^"]+)"',
+                    cfg.read_text(encoding="utf-8", errors="replace"),
+                )
+                if m:
+                    model = m.group(1)
+            if not model:
+                files = glob.glob(str(
+                    Path.home() / ".codex" / "sessions" / "*" / "*" / "*"
+                    / "*.jsonl"))
+                if files:
+                    txt = _sample_text(max(files, key=os.path.getmtime))
+                    for m in reversed(list(re.finditer(
+                            r'"model"\s*:\s*"([^"]+)"', txt))):
+                        val = m.group(1)
+                        if val and not val.startswith("<"):
+                            model = val
+                            break
+        elif tool == "opencode":
+            db = Path.home() / ".local" / "share" / "opencode" / "opencode.db"
+            if db.exists():
+                con = sqlite3.connect(
+                    f"file:{db}?mode=ro", uri=True, timeout=2)
+                try:
+                    row = con.execute(
+                        "select data from message where session_id="
+                        "(select id from session where directory=? "
+                        "order by rowid desc limit 1) "
+                        "order by time_created desc limit 1", (cwd,)).fetchone()
+                    if not row:
+                        row = con.execute(
+                            "select data from message "
+                            "order by time_created desc limit 1").fetchone()
+                finally:
+                    con.close()
+                if row and row[0]:
+                    data = json.loads(row[0])
+                    prov = str(data.get("providerID") or "")
+                    mdl = str(data.get("modelID") or data.get("model") or "")
+                    if mdl:
+                        model = f"{prov}/{mdl}" if prov else mdl
+        elif tool == "copilot":
+            db = Path.home() / ".copilot" / "session-store.db"
+            if db.exists():
+                con = sqlite3.connect(
+                    f"file:{db}?mode=ro", uri=True, timeout=2)
+                try:
+                    row = con.execute(
+                        "select a.model from assistant_usage_events a "
+                        "join sessions s on s.id=a.session_id "
+                        "where s.cwd=? order by a.created_at desc limit 1",
+                        (cwd,)).fetchone()
+                    if not row:
+                        row = con.execute(
+                            "select model from assistant_usage_events "
+                            "order by created_at desc limit 1").fetchone()
+                finally:
+                    con.close()
+                if row and row[0]:
+                    model = str(row[0])
+        elif tool == "claude":
+            slug = cwd.replace("/", "-")
+            d = Path.home() / ".claude" / "projects" / slug
+            files = glob.glob(str(d / "*.jsonl"))
+            if files:
+                txt = _sample_text(max(files, key=os.path.getmtime))
+                for m in re.finditer(r'"model"\s*:\s*"([^"]+)"', txt):
+                    val = m.group(1)
+                    if val and not val.startswith("<"):
+                        model = val
+                        break
+        elif tool == "agy":
+            d = Path.home() / ".gemini" / "antigravity-cli" / "conversations"
+            files = glob.glob(str(d / "*.db"))
+            if files:
+                db = max(files, key=os.path.getmtime)
+                con = sqlite3.connect(
+                    f"file:{db}?mode=ro", uri=True, timeout=2)
+                try:
+                    blobs = []
+                    for table in ("gen_metadata", "executor_metadata"):
+                        try:
+                            for (data,) in con.execute(
+                                    f"select data from {table}"):
+                                s = (data.decode("utf-8", "replace")
+                                     if isinstance(data, (bytes, bytearray))
+                                     else str(data or ""))
+                                blobs.append((table, s))
+                        except Exception:
+                            continue
+                finally:
+                    con.close()
+                if any("RESOURCE_EXHAUSTED" in s for _, s in blobs):
+                    blocked = True
+                # The active model sits in the settings header after the
+                # catalog of tiered options; the last candidate in the head of
+                # gen_metadata is the selected one.
+                pat = re.compile(
+                    r'(?:gemini|claude|gpt|deepseek|qwen)[\w./:\-]{2,}')
+                for table in ("gen_metadata", "executor_metadata"):
+                    cands = [m.group(0)
+                             for t, s in blobs if t == table
+                             for m in pat.finditer(s[:8192])]
+                    if cands:
+                        model = cands[-1]
+                        break
+        elif tool == "kilo":
+            for name in ("kilo.jsonc", "kilo.json"):
+                p = Path.home() / ".config" / "kilo" / name
+                if p.exists():
+                    m = re.search(
+                        r'"model"\s*:\s*"([^"]+)"',
+                        p.read_text(encoding="utf-8", errors="replace"),
+                    )
+                    if m:
+                        model = m.group(1)
+                        break
+        elif tool == "freebuff":
+            repo = os.path.basename(cwd.rstrip("/")) or cwd
+            d = Path.home() / ".config" / "manicode" / "projects" / repo / "chats"
+            files = glob.glob(str(d / "*" / "log.jsonl"))
+            if files:
+                txt = _sample_text(max(files, key=os.path.getmtime))
+                # The readable id rides on "Start agent <name> step <N>" lines as
+                # data.model, e.g. z-ai/glm-5.3-flash. Opaque catalog ids
+                # (m-…), the fbm1 token and SDK template names are not models.
+                for line in reversed(txt.splitlines()):
+                    try:
+                        rec = json.loads(line)
+                    except Exception:
+                        continue
+                    data = rec.get("data") if isinstance(rec, dict) else None
+                    if not isinstance(data, dict):
+                        continue
+                    val = data.get("model")
+                    if not isinstance(val, str):
+                        continue
+                    val = val.strip()
+                    if not val or len(val) > 34:
+                        continue
+                    if val.lower().startswith(("m-", "fbm1")):
+                        continue
+                    if val in {"base3-free-catalog"}:
+                        continue
+                    if "/" not in val and not re.match(
+                            r"^[a-z0-9][a-z0-9._-]{2,}$", val):
+                        continue
+                    model = val
+                    break
+    except Exception:
+        model = ""
+        blocked = False
+    model = (model or "").strip()[:34]
+    _cli_model_cache[key] = (now, model, blocked)
+    return model, blocked
+
+
+def _cli_model(tool: str, cwd: str) -> str:
+    """Model id for a CLI from its own store, '' on any failure."""
+    try:
+        return _cli_model_info(tool, cwd)[0]
+    except Exception:
+        return ""
+
+
 def _proc_stat(pid: int) -> Dict[str, Any]:
     """Parse the fields we need from /proc/<pid>/stat (tail after last ')')."""
     with open(f"/proc/{pid}/stat", "rb") as fh:
@@ -537,6 +743,19 @@ def _scan_cli_agents(now: float) -> List[Dict[str, Any]]:
                 elif mono - _cli_work.get(pid, -1e9) <= 5:
                     busy = True
                 status = "working" if busy else "idle"
+                model, blocked = _cli_model_info(tool, cwd)
+                last_work = _cli_work.get(pid)
+                idle_s = int(max(0.0, mono - last_work)) if last_work is not None \
+                    else int(age)
+                if blocked:
+                    state_detail = "blocked"
+                elif idle_s >= 900:
+                    state_detail = "stale"
+                else:
+                    state_detail = status
+                detail = f"{cwd} (pid {pid}, up {_dur_str(age)})"
+                if model:
+                    detail += f", {model}"
                 start_wall = now - age
                 candidates.append({
                     "id": f"cli:{tool}:{pid}:{st['starttime']}",
@@ -545,11 +764,13 @@ def _scan_cli_agents(now: float) -> List[Dict[str, Any]]:
                     "kind": "cli",
                     "tool_of": tool,
                     "status": status,
+                    "state_detail": state_detail,
+                    "idle_s": idle_s,
                     "tool": "",
                     "activity": tool,
-                    "detail": f"{cwd} (pid {pid}, up {_dur_str(age)})",
+                    "detail": detail,
                     "platform": "",
-                    "model": "",
+                    "model": model,
                     "topic": "",
                     "live": {
                         "think": "", "say": "", "steps": [], "last_ts": 0.0,
