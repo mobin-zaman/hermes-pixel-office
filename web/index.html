@@ -443,15 +443,31 @@ function label(a,x,y){
   // sprites occupy y..y+18, so 2 label lines end at y+21.5 — clear of the
   // next row. When the title wraps, status shifts down to stay under it.
   const nameLines = wrap(displayName, 17, 2).length;
-  const st=isCli?a.status
-        :a.status==="waiting"?"needs input!"
+  // CLI placards get a third line: name (above), model (blue), state (colour).
+  // The row pitch is 32 cells and the sprite ends at y+14, so this stays clear.
+  if(isCli){
+    const idl = (a.idle_s||0) >= 900
+      ? ((a.idle_s>=3600) ? Math.round(a.idle_s/3600)+"h" : Math.round(a.idle_s/60)+"m")
+      : "";
+    const stTxt = a.state_detail==="blocked" ? "blocked · quota"
+                : a.state_detail==="stale"   ? "stale "+idl
+                : a.status + (idl ? " "+idl : "");
+    let cy=y+18.5+nameLines*3;
+    if(a.model){
+      ctx.fillStyle="#7fa8d8";
+      ctx.fillText(String(a.model).slice(0,17),(x+8)*S,cy*S);
+      cy+=3;
+    }
+    ctx.fillStyle=STCOL[a.state_detail]||STCOL[a.status]||"#948aa8";
+    ctx.fillText(stTxt.slice(0,16),(x+8)*S,cy*S);
+    return;
+  }
+  const st=a.status==="waiting"?"needs input!"
         :a.tool?(a.tool.length>14?a.tool.slice(0,14):a.tool):a.activity?a.activity:a.status;
   ctx.fillStyle={working:"#5fce7a",thinking:"#c9a227",idle:"#948aa8",
                  waiting:"#d84f6f",done:"#5fce7a",gone:"#555"}[a.status]||"#948aa8";
   const stY = y+21.5+(nameLines>1?3:0);
   ctx.fillText(st.slice(0,16),(x+8)*S,stY*S);
-  // CLI placards are label + status only — never grow past the 2-line pitch.
-  if(isCli)return;
   // model line (blue) sits above the topic/detail lines; when present the
   // topic is capped to one line so the block stays inside the row pitch.
   const hasModel=!!a.model;
@@ -726,7 +742,8 @@ panelEl.addEventListener("click",(e)=>{
   spotSig=""; renderSpot(agents);
 });
 const STCOL={working:"#5fce7a",thinking:"#c9a227",idle:"#948aa8",
-  waiting:"#d84f6f",done:"#5fce7a",gone:"#555"};
+  waiting:"#d84f6f",done:"#5fce7a",gone:"#555",
+  blocked:"#d84f6f",stale:"#948aa8"};
 const TYPCOL={think:"#c9a227",say:"#7fa8d8",tool:"#9b6fd8",user:"#5fce7a"};
 // Escape for HTML text AND quoted attribute values — labels/preview/think are
 // agent-authored text and end up inside data-agent="…" attributes.
@@ -765,12 +782,13 @@ function card(a){
     `${pEsc(flat((s.n?s.n+" · ":"")+(s.p||"")).slice(0,170))}</li>`).join("");
   const think=flat(L.think), say=flat(L.say);
   const meta=a.kind==="cli"
-    ?["cli · "+(a.tool_of||""),ago(L.last_ts||a.updated_at)]
+    ?["cli · "+(a.tool_of||""),a.model,ago(L.last_ts||a.updated_at)].filter(Boolean)
     :[a.platform||(a.kind==="subagent"?"subagent":""),
       a.model,ago(L.last_ts||a.updated_at)];
+  const chip=a.kind==="cli"?(a.state_detail||st):st;
   return `<div class="card" data-agent="${pEsc(a.id||"")}">
-    <div class="h"><span class="dot" style="background:${STCOL[st]||"#948aa8"}"></span>
-      <b>${pEsc(a.label||a.id)}</b><span class="chip">${pEsc(st)}</span></div>
+    <div class="h"><span class="dot" style="background:${STCOL[chip]||"#948aa8"}"></span>
+      <b>${pEsc(a.label||a.id)}</b><span class="chip">${pEsc(chip)}</span></div>
     <div class="m">${pEsc(meta.filter(Boolean).join(" · "))}</div>
     <div class="now"><span class="lb">now</span>${pEsc(head(now,320))}</div>
     ${lastCall?`<div class="last"><span class="lb">last call</span>${pEsc(lastCall)}</div>`:""}
@@ -783,7 +801,7 @@ function card(a){
 }
 function renderPanel(list){
   if(!panelOn)return;
-  const sig=JSON.stringify(list.map(a=>[a.id,a.status,a.tool,a.detail,a.label,a.model,
+  const sig=JSON.stringify(list.map(a=>[a.id,a.status,a.state_detail,a.tool,a.detail,a.label,a.model,
     (a.live||{}).think,(a.live||{}).say,(a.live||{}).result,
     (a.live||{}).result_tool,((a.live||{}).steps||[]).length,
     Math.floor(Date.now()/15000)]));   // keep the "12s ago" chips ticking
@@ -840,18 +858,19 @@ function renderSpot(list){
   if(!a){spotEl.innerHTML='<div class="empty">office is empty — run something in Hermes ☤</div>';
     spotSig="";return}
   const L=a.live||{}, st=a.status||"idle";
+  const chip=a.kind==="cli"?(a.state_detail||st):st;
   const now=nowLine(a);
   const lastCall=lastCallLine(a);
   // The 15s bucket keeps the "12s ago" chips ticking: without a changing
   // field both renderers early-return and the clock freezes on screen.
-  const sig=JSON.stringify([a.id,st,a.tool,a.detail,now,L.think,L.result,L.last_ts,
+  const sig=JSON.stringify([a.id,st,chip,a.tool,a.detail,now,L.think,L.result,L.last_ts,
     lastCall,a.label,a.model,L.result_tool,Math.floor(Date.now()/15000)]);
   if(sig===spotSig)return;
   spotSig=sig;
   spotEl.innerHTML=`<div class="sh">
-      <span class="dot" style="background:${STCOL[st]||"#948aa8"}"></span>
+      <span class="dot" style="background:${STCOL[chip]||"#948aa8"}"></span>
       <b>${pEsc(a.label||a.id)}</b>
-      <span class="chip">${pEsc(st)}</span>
+      <span class="chip">${pEsc(chip)}</span>
       <span class="chip">${pEsc(flat(a.model)||"—")}</span>
       <span class="chip">${pEsc(ago(L.last_ts||a.updated_at))}</span>
       <span class="sp"><span id="spotMin" title="collapse / expand">${spotMin?"▸":"▾"}</span><span id="spotPrev">◀</span><span id="spotNext">▶</span></span>
