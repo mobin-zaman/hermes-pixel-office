@@ -43,6 +43,7 @@ import os
 import re
 import socket
 import sqlite3
+import subprocess
 import threading
 import time
 from pathlib import Path
@@ -86,6 +87,12 @@ _cli_lock = threading.Lock()
 # 30 s TTL: /state polls every 1.5 s and one of these stores is a 190 MB sqlite.
 _cli_model_cache: Dict[tuple, tuple] = {}
 _CLI_MODEL_TTL = 30.0
+
+# Docker Hermes containers surfaced as office characters (model-only view).
+_DOCKER_HERMES = ("arafat-hermes", "nirjhor-hermes", "experimental-hermes")
+_docker_hermes_cache: tuple = (0.0, [])
+_docker_hermes_lock = threading.Lock()
+_DOCKER_HERMES_TTL = 15.0
 
 
 # ---------------------------------------------------------------------------
@@ -669,6 +676,141 @@ def _dur_str(secs: float) -> str:
     return f"{s}s"
 
 
+def _docker_hermes_info(container: str) -> Dict[str, Any]:
+    """Read-only: model + active instance count from dockerized Hermes. No writes."""
+    info = {"model": "", "active": False, "last_ts": 0.0, "active_count": 0, "sessions": []}
+    try:
+        py = (
+            "import json,sqlite3,re,glob,os,time\n"
+            "now=time.time(); cutoff=now-300\n"
+            "m=''\n"
+            "try:\n"
+            " t=open('/opt/data/config.yaml',encoding='utf-8',errors='replace').read()\n"
+            " bm=re.search(r'(?m)^model:\\s*\\n(?:[ \\t].*\\n)*?[ \\t]+default:\\s*([^\\n#]+)',t)\n"
+            " if bm: m=bm.group(1).strip().strip(\'\"\')\n"
+            " if not m:\n"
+            "  bm=re.search(r'(?m)^\\s*default:\\s*([^\\n#]+)',t); m=bm.group(1).strip().strip(\'\"\') if bm else ''\n"
+            "except Exception:\n pass\n"
+            "ts=0; active_n=0; sess=[]\n"
+            "try:\n"
+            " con=sqlite3.connect('file:/opt/data/state.db?mode=ro',uri=True,timeout=2)\n"
+            " r=con.execute('select max(timestamp) from messages').fetchone()\n"
+            " ts=float((r[0] if r else 0) or 0)\n"
+            " r2=con.execute('select session_id, max(timestamp) from messages where timestamp>=? group by session_id order by 2 desc limit 6',(cutoff,)).fetchall()\n"
+            " sess=[{'sid':str(x[0]),'ts':float(x[1] or 0)} for x in r2]\n"
+            " active_n=len(sess)\n"
+            " con.close()\n"
+            "except Exception:\n"
+            " pass\n"
+            "if not ts:\n"
+            " try:\n"
+            "  cands=glob.glob('/opt/data/state/sessions/*.json')+['/opt/data/state.db']\n"
+            "  ts=max((os.path.getmtime(p) for p in cands if os.path.exists(p)), default=0)\n"
+            " except Exception:\n"
+            "  pass\n"
+            "if ts>=cutoff and active_n<=0: active_n=1\n"
+            "print(json.dumps({'model':m,'last_ts':ts,'active_count':active_n,'sessions':sess}))\n"
+        )
+        r = subprocess.run(
+            ["docker", "exec", container, "python3", "-c", py],
+            capture_output=True, text=True, timeout=10,
+        )
+        if r.returncode == 0 and (r.stdout or "").strip():
+            line = (r.stdout or "").strip().splitlines()[-1]
+            data = json.loads(line)
+            info["model"] = str(data.get("model") or "")[:60]
+            ts = float(data.get("last_ts") or 0)
+            info["last_ts"] = ts
+            info["active_count"] = max(0, int(data.get("active_count") or 0))
+            sess = data.get("sessions")
+            if isinstance(sess, list):
+                info["sessions"] = [s for s in sess if isinstance(s, dict) and s.get("sid")][:6]
+            info["active"] = info["active_count"] > 0 or (ts > 0 and (time.time() - ts) < 300)
+        if not info["model"]:
+            r2 = subprocess.run(
+                ["docker", "exec", container, "sh", "-lc",
+                 "awk '/^model:/{f=1} f&&/default:/{gsub(/^[ \t]+default:[ \t]*/,\"\"); gsub(/[\"\047]/,\"\"); print; exit}' /opt/data/config.yaml"],
+                capture_output=True, text=True, timeout=8,
+            )
+            m = (r2.stdout or "").strip().splitlines()[-1].strip() if r2.returncode == 0 and r2.stdout else ""
+            if m:
+                info["model"] = m[:60]
+    except Exception:
+        pass
+    return info
+
+
+def _scan_docker_hermes(now: float) -> List[Dict[str, Any]]:
+    """Surface selected Docker Hermes containers as distinct model-only agents."""
+    global _docker_hermes_cache
+    try:
+        with _docker_hermes_lock:
+            ts, cached = _docker_hermes_cache
+            if now - ts < _DOCKER_HERMES_TTL:
+                return cached
+            out: List[Dict[str, Any]] = []
+            try:
+                ps = subprocess.run(
+                    ["docker", "inspect", "-f", "{{.State.Running}}", *_DOCKER_HERMES],
+                    capture_output=True, text=True, timeout=8,
+                )
+            except Exception:
+                _docker_hermes_cache = (now, [])
+                return []
+            rows = (ps.stdout or "").splitlines()
+            for i, name in enumerate(_DOCKER_HERMES):
+                running = i < len(rows) and rows[i].strip().lower() == "true"
+                if not running:
+                    continue
+                info = _docker_hermes_info(name)
+                label = name.replace("-hermes", "")  # arafat / nirjhor / experimental
+                active = bool(info.get("active"))
+                last_ts = float(info.get("last_ts") or 0)
+                # ponytail: idle long enough -> disappear (user asked; 20m = "significant")
+                if not active and (not last_ts or (time.time() - last_ts) > 20 * 60):
+                    continue
+                count = max(1, int(info.get("active_count") or 1)) if active else 0
+                entry = {
+                    "id": f"docker:{name}",
+                    "label": label,
+                    "kind": "hermes",
+                    "status": "working" if active else "idle",
+                    "tool": "",
+                    "activity": "typing" if active else "",
+                    "detail": name,
+                    "platform": "docker",
+                    "model": info.get("model") or "?",
+                    "topic": f"{count} active instance{'s' if count != 1 else ''}" if active else "idle",
+                    "live": {
+                        "think": "", "say": "", "steps": [], "last_ts": last_ts,
+                        "result": "", "think_ts": 0.0, "result_tool": "", "result_ts": 0.0,
+                    },
+                    "last_tool": {"tool": "", "detail": "", "ts": 0.0},
+                    "first_seen": now,
+                    "updated_at": last_ts or now,
+                    "instance_count": count,
+                }
+                # One desk PER active session, like the host Hermes agents, instead
+                # of one avatar claiming "N instances" (user asked 2026-12-15).
+                sessions = info.get("sessions") or []
+                if active and sessions:
+                    for n, s in enumerate(sessions, 1):
+                        sid = str(s.get("sid") or "")
+                        e = dict(entry)
+                        e["id"] = f"docker:{name}:{sid}"
+                        e["label"] = f"{label} {n}" if len(sessions) > 1 else label
+                        e["topic"] = f"session {sid[-6:]}"
+                        e["instance_count"] = 1
+                        e["updated_at"] = float(s.get("ts") or 0) or entry["updated_at"]
+                        out.append(e)
+                else:
+                    out.append(entry)
+            _docker_hermes_cache = (now, out)
+            return out
+    except Exception:
+        return []
+
+
 def _scan_cli_agents(now: float) -> List[Dict[str, Any]]:
     """Scan /proc for external coding-agent CLIs, cached for 1 s.
 
@@ -958,8 +1100,8 @@ def build_state() -> Dict[str, Any]:
         visible.append(a)
 
     visible.extend(_scan_cli_agents(now))
-    visible.sort(key=lambda a: (a["kind"] == "cli",
-                                a["kind"] != "main",
+    visible.extend(_scan_docker_hermes(now))
+    visible.sort(key=lambda a: (0 if a["kind"] == "main" else 1 if a["kind"] == "hermes" else 2,
                                 a.get("first_seen", 0)))
     # Newest-first, capped; trim previews late so the tick doesn't carry
     # bytes from a brief live preview that was later truncated.

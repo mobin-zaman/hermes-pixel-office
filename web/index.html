@@ -341,40 +341,76 @@ function drawCli(a,fx,fy,seated){
   if(seated)px(x+7,y+8,1,1,col);                  // single hand pixel on desk
   ctx.globalAlpha=1;
 }
+function drawHermes(a,fx,fy,seated){
+  const t=frame>>4;
+  const active=a.status==="working"||a.status==="thinking";
+  const still = (a.status==="idle"||a.status==="done"||a.status==="gone");
+  const bob=(!still&&(t%2))?1:0;
+  const x=fx, y=fy+bob;
+  const name=(a.label||"").toLowerCase();
+  const count=Math.max(1,a.instance_count||1);
+  const copies=count>1?Math.min(count,4):1;
+  const pal = name.indexOf("arafat")===0
+    ? {body:"#6b3f2a",dark:"#3f2418",helm:"#f0c36a",glow:"#ffb347",mark:"#ffd27f"}
+    : name.indexOf("nirjhor")===0
+    ? {body:"#2f4f8f",dark:"#1d315c",helm:"#9fd3ff",glow:"#7fc8ff",mark:"#cfeeff"}
+    : {body:"#2a5f5f",dark:"#183b3b",helm:"#8fe0d0",glow:"#7fd4d4",mark:"#b8fff0"};
+  const glow=(t%2)?pal.glow:pal.mark;
+  for(let i=0;i<copies;i++){
+    const ax=x+i*10, ay=y;
+    // Helmet and face
+    px(ax+1,ay+1,6,3,pal.helm); px(ax+0,ay+2,1,1,pal.helm); px(ax+7,ay+2,1,1,pal.helm);
+    px(ax-1,ay+1,1,1,active?glow:pal.helm); px(ax+8,ay+1,1,1,active?glow:pal.helm);
+    px(ax+2,ay+2,1,1,"#111"); px(ax+5,ay+2,1,1,"#111"); px(ax+3,ay+3,2,1,pal.dark);
+    if(name==="arafat"){
+      px(ax+2,ay,4,1,pal.mark); px(ax+3,ay-1,3,1,pal.mark); px(ax+4,ay-2,1,1,pal.glow);
+    }else if(name==="nirjhor"){
+      px(ax+4,ay-2,1,1,pal.mark); px(ax+3,ay-1,3,1,pal.mark); px(ax+2,ay,5,1,pal.mark);
+      px(ax+4,ay+1,1,1,pal.mark);
+    }else{
+      px(ax+3,ay,2,1,pal.mark); px(ax+1,ay-1,2,1,pal.mark); px(ax+5,ay-1,2,1,pal.mark);
+      px(ax+0,ay,2,1,pal.glow); px(ax+6,ay,2,1,pal.glow);
+    }
+    px(ax+1,ay+4,6,5,pal.body); px(ax+1,ay+8,6,1,pal.dark);
+    px(ax+3,ay+4,2,1,active?glow:pal.mark); px(ax+0,ay+5,1,3,pal.body); px(ax+7,ay+5,1,3,pal.body);
+    if(seated){ px(ax+2,ay+9,1,3,"#2d2d3d"); px(ax+5,ay+9,1,3,"#2d2d3d"); }
+    else if(t%2){px(ax+2,ay+9,1,3,"#2d2d3d");px(ax+5,ay+10,1,2,"#2d2d3d")}
+    else{px(ax+2,ay+10,1,2,"#2d2d3d");px(ax+5,ay+9,1,3,"#2d2d3d")}
+    if(active){ px(ax+3,ay-1,2,1,glow); }
+  }
+  if(active&&copies>1){ px(x+((copies*10)-2)/2,y-3,2,1,glow); }
+  ctx.globalAlpha=1;
+}
 function drawChar(a,fx,fy,seated){
   if(a.kind==="cli"){drawCli(a,fx,fy,seated);return;}
+  if(a.kind==="hermes"){drawHermes(a,fx,fy,seated);return;}
   const h=hash(a.id), skin=SKIN[h%SKIN.length], shirt=SHIRT[(h>>3)%SHIRT.length],
         hair=HAIR[(h>>6)%HAIR.length], t=frame>>4;
   const walking = !seated;
-  // Any busy agent breathes; only idle/done sit perfectly still. Previously only
-  // status==="working" bobbed, so a pane full of "terminal"/"typing" agents held
-  // one identical frame and read as frozen.
   const still = (a.status==="idle"||a.status==="done"||a.status==="gone");
   const bob=(!still&&(t%2))?1:0;
   const x=fx, y=fy+bob;
   if(a.status==="gone")ctx.globalAlpha=0.35;
-  // hair — style varies per agent
   px(x+2,y,4,3,hair);
-  if(h%3===0)px(x+1,y+1,1,2,hair);                 // side hair
-  if(h%5===0)px(x+2,y-1,4,1,hair);                 // tall hair
-  px(x+2,y+2,4,3,skin);                            // face
-  if(h%4===0){px(x+2,y+3,2,1,"#222a44");px(x+4,y+3,2,1,"#222a44")} // glasses
+  if(h%3===0)px(x+1,y+1,1,2,hair);
+  if(h%5===0)px(x+2,y-1,4,1,hair);
+  px(x+2,y+2,4,3,skin);
+  if(h%4===0){px(x+2,y+3,2,1,"#222a44");px(x+4,y+3,2,1,"#222a44")}
   else{px(x+3,y+3,1,1,"#111");px(x+5,y+3,1,1,"#111")}
-  px(x+1,y+5,6,5,shirt);                           // body
-  if(a.kind==="subagent")px(x+1,y+5,6,1,"#e8c170");// gold collar
-  px(x+0,y+6,1,3,skin); px(x+7,y+6,1,3,skin);      // arms
-  if(walking){                                     // legs alternate
+  px(x+1,y+5,6,5,shirt);
+  if(a.kind==="subagent")px(x+1,y+5,6,1,"#e8c170");
+  px(x+0,y+6,1,3,skin); px(x+7,y+6,1,3,skin);
+  if(walking){
     if(t%2){px(x+2,y+10,1,3,"#2d2d3d");px(x+5,y+11,1,2,"#2d2d3d")}
     else{px(x+2,y+11,1,2,"#2d2d3d");px(x+5,y+10,1,3,"#2d2d3d")}
   }else{
     px(x+2,y+10,1,3,"#2d2d3d"); px(x+5,y+10,1,3,"#2d2d3d");
   }
-  // activity props (seated only)
   if(seated){
-    if(a.activity==="typing"&&(frame>>2)%2)px(x+7,y+8,2,1,skin);      // fast hands
+    if(a.activity==="typing"&&(frame>>2)%2)px(x+7,y+8,2,1,skin);
     else if(a.activity==="running"&&t%2)px(x+7,y+8,2,1,skin);
-    else if(a.activity==="reading"){px(x+7,y+7,3,2,"#e8e0c8");px(x+8,y+7,1,2,"#b8b0a0")} // book
-    else if(a.activity==="delegating"&&t%2)px(x+8,y+6,2,1,skin);      // pointing
+    else if(a.activity==="reading"){px(x+7,y+7,3,2,"#e8e0c8");px(x+8,y+7,1,2,"#b8b0a0")}
+    else if(a.activity==="delegating"&&t%2)px(x+8,y+6,2,1,skin);
   }
   ctx.globalAlpha=1;
 }
@@ -421,10 +457,12 @@ function wrap(s, maxLen, maxLines) {
 
 function label(a,x,y){
   const isCli=a.kind==="cli";
+  const isHermes=a.kind==="hermes";
   ctx.font="10px ui-monospace,monospace";ctx.textAlign="center";
   ctx.fillStyle=isCli?(CLI_COL[a.tool_of]||"#8f86a8")
+    :isHermes?"#7fd4d4"
     :(a.kind==="subagent"?"#e8c170":"#cfc4e8");
-  const plat={"telegram":"tg","desktop":"dsk","cli":"cli","server":"srv","subagent":"sub"}[a.platform]||"";
+  const plat={"telegram":"tg","desktop":"dsk","cli":"cli","server":"srv","subagent":"sub","docker":"dkr"}[a.platform]||"";
   let name = a.label || "";
   // Label is now the session title, so it can be much longer than the old
   // "platform 76ff8a" form. Prefix short platform tags and wrap to the desk
@@ -445,19 +483,26 @@ function label(a,x,y){
   const nameLines = wrap(displayName, 17, 2).length;
   // CLI placards get a third line: name (above), model (blue), state (colour).
   // The row pitch is 32 cells and the sprite ends at y+14, so this stays clear.
-  if(isCli){
-    const idl = (a.idle_s||0) >= 900
-      ? ((a.idle_s>=3600) ? Math.round(a.idle_s/3600)+"h" : Math.round(a.idle_s/60)+"m")
-      : "";
-    const stTxt = a.state_detail==="blocked" ? "blocked · quota"
-                : a.state_detail==="stale"   ? "stale "+idl
-                : a.status + (idl ? " "+idl : "");
+  if(isCli||isHermes){
     let cy=y+18.5+nameLines*3;
     if(a.model){
       ctx.fillStyle="#7fa8d8";
       ctx.fillText(String(a.model).slice(0,17),(x+8)*S,cy*S);
       cy+=3;
     }
+    if(isHermes){
+      const on = a.status==="working"||a.status==="thinking";
+      const n = a.instance_count||1;
+      ctx.fillStyle= on ? "#5fce7a" : "#948aa8";
+      ctx.fillText((on?"active":"idle") + (n>1?" · "+n:""),(x+8)*S,cy*S);
+      return;
+    }
+    const idl = (a.idle_s||0) >= 900
+      ? ((a.idle_s>=3600) ? Math.round(a.idle_s/3600)+"h" : Math.round(a.idle_s/60)+"m")
+      : "";
+    const stTxt = a.state_detail==="blocked" ? "blocked · quota"
+                : a.state_detail==="stale"   ? "stale "+idl
+                : a.status + (idl ? " "+idl : "");
     ctx.fillStyle=STCOL[a.state_detail]||STCOL[a.status]||"#948aa8";
     ctx.fillText(stTxt.slice(0,16),(x+8)*S,cy*S);
     return;
@@ -606,44 +651,33 @@ function requestFullWin() {
   }
 }
 function render(){
-  // Time-derived tick (60/s nominal), not a per-frame counter. Every animation
-  // here is phased off `frame` (frame>>3, frame>>4, frame%…), so on a TV pane
-  // painting at ~7fps a counter advanced once per frame — the bob and typing
-  // hands stepped once every couple of seconds and the scene read as frozen
-  // although it was repainting. Wall-clock keeps the cadence device-independent.
-  frame = (performance.now() / 16.667) | 0;
-  // Adaptive frame budget: the rate follows the PAINT COST, not the device.
-  // A cheap frame (desktop, small window) runs at the browser's full rate; an
-  // expensive one (TV / 4K panel, ~53% of a core at 60fps) drops to 12fps,
-  // where 1/5th the fill cost stops starving the compositor. The old code
-  // throttled unconditionally, so a fast desktop was capped at 12fps too and
-  // the walk animation visibly stepped.
   const _now = performance.now();
-  const gap = (render._cost > 8) ? 80 : 0;   // >8ms/frame → 12fps, else uncapped
+  try {
+  frame = (performance.now() / 16.667) | 0;
+  const gap = (render._cost > 8) ? 80 : 0;
   if (gap && render._t && _now - render._t < gap) { requestAnimationFrame(render); return; }
   render._t = _now;
   const W=cv.clientWidth,H=cv.clientHeight;
-  // Cap DPR at 1.5: a 4K panel reports 2-3, which quadruples fill cost for
-  // pixel art that is already crisp at 1.5.
   const DPR=Math.min(1.5, Math.max(1,window.devicePixelRatio||1));
   const bw=Math.round(W*DPR),bh=Math.round(H*DPR);
   if(cv.width!==bw||cv.height!==bh){
     cv.width=bw;cv.height=bh;
-    ctx.setTransform(DPR,0,0,DPR,0,0);   // absolute, so repeat resizes never compound
+    ctx.setTransform(DPR,0,0,DPR,0,0);
   }
   ctx.imageSmoothingEnabled=false;
-  // Pixel scale stays readable (never 2px) — crowding is handled by scrolling.
   const perRowAt=s=>Math.max(1,Math.floor((Math.floor(W/s)-8)/34));
-  S=4;
+  // Pixel scale follows the pane instead of a fixed 4: a short TV pane zooms out so the
+  // whole room reads, a large desktop pane zooms in so sprites are not specks in dead space.
+  const contentW=Math.max(1,agents.length)*34+16;          // one row of desks + margin
+  S=Math.max(3,Math.min(5,Math.min(Math.floor(W*0.95/contentW),Math.floor(H/66))));
   if(agents.length){
     while(S>3&&14+Math.ceil(agents.length/perRowAt(S))*32*S>H-8*S)S--;
   }
   const gw=Math.floor(W/S),gh=Math.floor(H/S);
   const perRow=Math.max(1,Math.floor((gw-8)/34));
   const rows=Math.max(1,Math.ceil(agents.length/perRow));
-  const worldH=14+rows*32+8;                // world height in grid cells
+  const worldH=14+rows*32+8;
   const maxCamY=Math.max(0,worldH-gh);
-  // Edge-scroll on hover: pan toward the mouse at the band edges.
   if(agents.length&&maxCamY>0&&CAN_PAN_HOVER){
     if(mouse.y<EDGE_SCROLL)camY-=SCROLL_SPEED;
     else if(mouse.y>H-EDGE_SCROLL)camY+=SCROLL_SPEED;
@@ -654,12 +688,10 @@ function render(){
   const maxCamX=Math.max(0,(10+perRow*34)-(gw-8));
   camX=Math.max(0,Math.min(maxCamX,camX));
   stepChars(perRow);
-  // Draw the world through the camera, clipped to the viewport.
   ctx.save();
   ctx.beginPath();ctx.rect(0,0,W,H);ctx.clip();
   ctx.translate(-camX*S,-camY*S);
   drawOffice(gw,gh);
-  // extend the floor below the viewport so scrolled rows have a floor
   for(let y=gh;y<worldH;y++)for(let x=0;x<gw;x+=8)
     px(x,y,8,8,((x+y)/8)%2?"#2a2138":"#251d31");
   agents.forEach((a,i)=>{
@@ -673,15 +705,9 @@ function render(){
     if(seated){const seat=seatPos(i,perRow);
       drawBubble(a,seat.x+2,seat.y); label(a,seat.x,seat.y);}
   });
-  // walking-out ghosts
-  for(const [id,c] of chars){
-    if(c.phase==="out"&&!agents.find(a=>a.id===id))
-      drawChar({id,kind:"main",status:"gone",activity:""},c.x,c.y,false);
-  }
   ctx.restore();
-  // scroll affordance + empty/offline overlays (screen space)
-  ctx.font="13px ui-monospace";ctx.textAlign="center";
   if(offline){
+    ctx.fillStyle="rgba(20,16,30,.7)";ctx.fillRect(0,0,W,H);
     ctx.fillStyle="#d84f6f";
     ctx.fillText("hermes office unreachable — "+offline,W/2,H/2);
     ctx.fillStyle="#948aa8";
@@ -694,11 +720,14 @@ function render(){
     ctx.fillStyle="rgba(232,193,112,0.35)";
     ctx.fillRect(W-4,4+camY/(worldH-gh||1)*(H-barH-8),2,barH);
   }
-  // Measure this frame's real paint cost (EMA) so the gap above self-tunes:
-  // a TV settles at 12fps, a desktop stays uncapped. Cheap: one subtraction.
-  render._cost = render._cost ? render._cost * 0.9 + (performance.now()-_now) * 0.1
-                              : performance.now()-_now;
-  requestAnimationFrame(render);
+  } catch(e) {
+    window._renderErr = String(e && (e.stack||e.message||e));
+    console.error("pixel-office render:", e);
+  } finally {
+    render._cost = render._cost ? render._cost * 0.9 + (performance.now()-_now) * 0.1
+                                : performance.now()-_now;
+    requestAnimationFrame(render);
+  }
 }
 
 // ── data feed: postMessage (VS Code) or poll /state (browser) ───────────
@@ -783,20 +812,28 @@ function card(a){
   const think=flat(L.think), say=flat(L.say);
   const meta=a.kind==="cli"
     ?["cli · "+(a.tool_of||""),a.model,ago(L.last_ts||a.updated_at)].filter(Boolean)
+    :a.kind==="hermes"
+    ?["docker hermes",a.model].filter(Boolean)
     :[a.platform||(a.kind==="subagent"?"subagent":""),
       a.model,ago(L.last_ts||a.updated_at)];
-  const chip=a.kind==="cli"?(a.state_detail||st):st;
-  return `<div class="card" data-agent="${pEsc(a.id||"")}">
-    <div class="h"><span class="dot" style="background:${STCOL[chip]||"#948aa8"}"></span>
-      <b>${pEsc(a.label||a.id)}</b><span class="chip">${pEsc(chip)}</span></div>
-    <div class="m">${pEsc(meta.filter(Boolean).join(" · "))}</div>
-    <div class="now"><span class="lb">now</span>${pEsc(head(now,320))}</div>
+  const chip=a.kind==="cli"?(a.state_detail||st):a.kind==="hermes"?"docker":st;
+  const dot=a.kind==="hermes"?((a.status==="working"||a.status==="thinking")?"#5fce7a":"#948aa8"):(STCOL[chip]||"#948aa8");
+  const detailBody=a.kind==="hermes"
+    ? `<div class="now"><span class="lb">status</span>${pEsc(((a.status==="working"||a.status==="thinking")?"active":"idle") + ((a.instance_count||1)>1?` · ${a.instance_count} instances`:""))}</div>
+    <div class="last"><span class="lb">model</span>${pEsc(flat(a.model)||"—")}</div>
+    <div class="m">Docker Hermes · activity hidden</div>`
+    : `<div class="now"><span class="lb">now</span>${pEsc(head(now,320))}</div>
     ${lastCall?`<div class="last"><span class="lb">last call</span>${pEsc(lastCall)}</div>`:""}
     ${think?`<div class="think"><span class="lb">thinking</span>${pEsc(tail(think,460))}`+
       `<span class="ago">${pEsc(ago(L.think_ts||L.last_ts))}</span></div>`:""}
     ${say?`<div class="say"><span class="lb">said</span>${pEsc(tail(say,240))}</div>`:""}
     ${L.result?`<div class="last"><span class="lb">last result</span>${pEsc(resultLine(L))}</div>`:""}
-    ${steps?`<ol class="steps">${steps}</ol>`:""}
+    ${steps?`<ol class="steps">${steps}</ol>`:""}`;
+  return `<div class="card" data-agent="${pEsc(a.id||"")}">
+    <div class="h"><span class="dot" style="background:${dot}"></span>
+      <b>${pEsc(a.label||a.id)}</b><span class="chip">${pEsc(chip)}</span></div>
+    <div class="m">${pEsc(meta.filter(Boolean).join(" · "))}</div>
+    ${detailBody}
   </div>`;
 }
 function renderPanel(list){
@@ -816,7 +853,7 @@ function renderPanel(list){
 // Focus follows the most recently active agent; click a panel card (or use
 // ◀ ▶) to pin a specific one. Everything here is read from /state only.
 const spotEl=document.getElementById("spot"), spotBtn=document.getElementById("spotBtn");
-let spotOn=true, spotPin=null, spotMin=false;
+let spotOn=true, spotPin=null, spotMin=innerHeight<420;   // short panes (TV) open collapsed, no click needed
 try{const v=localStorage.getItem("pixelOfficeSpot"); if(v!==null)spotOn=v==="1";}catch(e){}
 try{const v=localStorage.getItem("pixelOfficeSpotMin"); if(v!==null)spotMin=v==="1";
 }catch(e){}
@@ -858,28 +895,34 @@ function renderSpot(list){
   if(!a){spotEl.innerHTML='<div class="empty">office is empty — run something in Hermes ☤</div>';
     spotSig="";return}
   const L=a.live||{}, st=a.status||"idle";
-  const chip=a.kind==="cli"?(a.state_detail||st):st;
-  const now=nowLine(a);
-  const lastCall=lastCallLine(a);
+  const chip=a.kind==="cli"?(a.state_detail||st):a.kind==="hermes"?(st==="working"||st==="thinking"?"active":"idle"):st;
+  const now=a.kind==="hermes"?(((st==="working"||st==="thinking")?"active":"idle") + (((a.instance_count||1)>1)?` · ${a.instance_count} instances`:"") + " · model only"):nowLine(a);
+  const lastCall=a.kind==="hermes"?"":lastCallLine(a);
   // The 15s bucket keeps the "12s ago" chips ticking: without a changing
   // field both renderers early-return and the clock freezes on screen.
   const sig=JSON.stringify([a.id,st,chip,a.tool,a.detail,now,L.think,L.result,L.last_ts,
     lastCall,a.label,a.model,L.result_tool,Math.floor(Date.now()/15000)]);
   if(sig===spotSig)return;
   spotSig=sig;
-  spotEl.innerHTML=`<div class="sh">
-      <span class="dot" style="background:${STCOL[chip]||"#948aa8"}"></span>
-      <b>${pEsc(a.label||a.id)}</b>
-      <span class="chip">${pEsc(chip)}</span>
-      <span class="chip">${pEsc(flat(a.model)||"—")}</span>
-      <span class="chip">${pEsc(ago(L.last_ts||a.updated_at))}</span>
-      <span class="sp"><span id="spotMin" title="collapse / expand">${spotMin?"▸":"▾"}</span><span id="spotPrev">◀</span><span id="spotNext">▶</span></span>
-    </div>
-    <div class="now"><span class="lb">now</span>${pEsc(head(now,400))}</div>
+  const dotCol=a.kind==="hermes"?((a.status==="working"||a.status==="thinking")?"#5fce7a":"#948aa8"):(STCOL[chip]||"#948aa8");
+  const hermesBody=a.kind==="hermes"
+    ? `<div class="now"><span class="lb">status</span>${pEsc(((a.status==="working"||a.status==="thinking")?"active":"idle") + ((a.instance_count||1)>1?` · ${a.instance_count} instances`:""))}</div>
+       <div class="last"><span class="lb">model</span>${pEsc(flat(a.model)||"—")}</div>
+       <div class="m" style="color:#948aa8;margin-top:4px">Docker Hermes · activity hidden</div>`
+    : `<div class="now"><span class="lb">now</span>${pEsc(head(now,400))}</div>
     ${lastCall?`<div class="last"><span class="lb">last call</span>${pEsc(lastCall)}</div>`:""}
     ${L.think?`<div class="think"><span class="lb">thinking</span>${pEsc(tail(L.think,700))}`+
       `<span class="ago">${pEsc(ago(L.think_ts||L.last_ts))}</span></div>`:""}
     ${L.result?`<div class="last"><span class="lb">last result</span>${pEsc(resultLine(L))}</div>`:""}`;
+  spotEl.innerHTML=`<div class="sh">
+      <span class="dot" style="background:${dotCol}"></span>
+      <b>${pEsc(a.label||a.id)}</b>
+      <span class="chip">${pEsc(chip)}</span>
+      <span class="chip">${pEsc(flat(a.model)||"—")}</span>
+      ${a.kind==="hermes"?"":`<span class="chip">${pEsc(ago(L.last_ts||a.updated_at))}</span>`}
+      <span class="sp"><span id="spotMin" title="collapse / expand">${spotMin?"▸":"▾"}</span><span id="spotPrev">◀</span><span id="spotNext">▶</span></span>
+    </div>
+    ${hermesBody}`;
 }
 function applyState(state){
   offline=null; agents=(state&&state.agents)||[];
